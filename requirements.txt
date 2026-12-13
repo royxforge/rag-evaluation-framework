@@ -34,7 +34,7 @@ click>=8.1.0
 rich>=13.7.0
 
 # Logging
-structlog>=24.1.0
+structlog>=26.1.0
 
 # Text processing
 nltk>=3.8.0
