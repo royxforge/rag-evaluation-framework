@@ -7,6 +7,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import AsyncGenerator
 
+import structlog
 from sqlalchemy import (
     Boolean,
     Column,
@@ -19,6 +20,7 @@ from sqlalchemy import (
     text,
 )
 from sqlalchemy.dialects.postgresql import JSONB, UUID
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.orm import DeclarativeBase
 
@@ -33,6 +35,7 @@ DATABASE_URL = os.environ.get(
 
 engine = create_async_engine(DATABASE_URL, echo=False, pool_size=10, max_overflow=20)
 async_session_factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+logger = structlog.get_logger()
 
 
 class Base(DeclarativeBase):
@@ -120,10 +123,11 @@ async def get_db() -> AsyncGenerator[AsyncSession, None]:
 
 async def init_db():
     """Create all tables."""
-    async with engine.begin() as conn:
-        # Enable pgvector
-        try:
+    try:
+        async with engine.begin() as conn:
             await conn.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
-        except Exception:
-            pass
+    except DBAPIError as exc:
+        logger.warning("pgvector extension unavailable; continuing without it", error=str(exc))
+
+    async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
