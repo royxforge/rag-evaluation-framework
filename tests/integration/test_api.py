@@ -76,31 +76,31 @@ async def test_evaluate_invalid_api_key():
 async def test_evaluate_missing_fields():
     """POST /v1/evaluate without required fields should return 400."""
     from api.auth import hash_api_key
-    from api.database import APIKey, async_session_factory, init_db
+    from api.database import APIKey, async_session_factory
     from api.main import app
 
-    # Initialize DB and create test key
-    await init_db()
     async with async_session_factory() as session:
         test_key = f"reval_{uuid.uuid4().hex}"
         key_hash = hash_api_key(test_key)
         api_key = APIKey(key_hash=key_hash, name="Test Key")
         session.add(api_key)
         await session.commit()
+        api_key_id = api_key.id
 
-        try:
-            transport = ASGITransport(app=app)
-            async with AsyncClient(transport=transport, base_url="http://test") as client:
-                response = await client.post(
-                    "/v1/evaluate",
-                    json={"context": [], "answer": ""},
-                    headers={"Authorization": f"Bearer {test_key}"},
-                )
-            assert response.status_code == status.HTTP_400_BAD_REQUEST
-        finally:
-            # Cleanup
-            async with async_session_factory() as session:
-                await session.delete(api_key)
+    try:
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            response = await client.post(
+                "/v1/evaluate",
+                json={"context": [], "answer": ""},
+                headers={"Authorization": f"Bearer {test_key}"},
+            )
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
+    finally:
+        async with async_session_factory() as session:
+            key = await session.get(APIKey, api_key_id)
+            if key:
+                await session.delete(key)
                 await session.commit()
 
 
@@ -118,19 +118,22 @@ async def test_batch_invalid_items():
         api_key = APIKey(key_hash=key_hash, name="Test Key")
         session.add(api_key)
         await session.commit()
+        api_key_id = api_key.id
 
-        try:
-            transport = ASGITransport(app=app)
-            async with AsyncClient(transport=transport, base_url="http://test") as client:
-                response = await client.post(
-                    "/v1/batch",
-                    json={},
-                    headers={"Authorization": f"Bearer {test_key}"},
-                )
-            assert response.status_code == status.HTTP_400_BAD_REQUEST
-        finally:
-            async with async_session_factory() as session:
-                await session.delete(api_key)
+    try:
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            response = await client.post(
+                "/v1/batch",
+                json={},
+                headers={"Authorization": f"Bearer {test_key}"},
+            )
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
+    finally:
+        async with async_session_factory() as session:
+            key = await session.get(APIKey, api_key_id)
+            if key:
+                await session.delete(key)
                 await session.commit()
 
 
@@ -148,20 +151,21 @@ async def test_batch_exceeds_limit():
         api_key = APIKey(key_hash=key_hash, name="Test Key")
         session.add(api_key)
         await session.commit()
+        api_key_id = api_key.id
 
-        try:
-            transport = ASGITransport(app=app)
-            items = [{"question": "Q?", "context": ["C"], "answer": "A"} for _ in range(1001)]
-            async with AsyncClient(transport=transport, base_url="http://test") as client:
-                response = await client.post(
-                    "/v1/batch",
-                    json={"items": items},
-                    headers={"Authorization": f"Bearer {test_key}"},
-                )
-            assert response.status_code == status.HTTP_400_BAD_REQUEST
-        finally:
-            async with async_session_factory() as session:
-                key = await session.get(APIKey, uuid.UUID(test_key))
-                if key:
-                    await session.delete(key)
-                    await session.commit()
+    try:
+        transport = ASGITransport(app=app)
+        items = [{"question": "Q?", "context": ["C"], "answer": "A"} for _ in range(1001)]
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            response = await client.post(
+                "/v1/batch",
+                json={"items": items},
+                headers={"Authorization": f"Bearer {test_key}"},
+            )
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
+    finally:
+        async with async_session_factory() as session:
+            key = await session.get(APIKey, api_key_id)
+            if key:
+                await session.delete(key)
+                await session.commit()
