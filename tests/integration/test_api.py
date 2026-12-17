@@ -75,14 +75,14 @@ async def test_evaluate_invalid_api_key():
 @pytest.mark.asyncio
 async def test_evaluate_missing_fields():
     """POST /v1/evaluate without required fields should return 400."""
-    from api.auth import hash_api_key
+    from api.auth import api_key_prefix, hash_api_key
     from api.database import APIKey, async_session_factory
     from api.main import app
 
     async with async_session_factory() as session:
         test_key = f"reval_{uuid.uuid4().hex}"
         key_hash = hash_api_key(test_key)
-        api_key = APIKey(key_hash=key_hash, name="Test Key")
+        api_key = APIKey(key_hash=key_hash, key_prefix=api_key_prefix(test_key), name="Test Key")
         session.add(api_key)
         await session.commit()
         api_key_id = api_key.id
@@ -108,14 +108,14 @@ async def test_evaluate_missing_fields():
 @pytest.mark.asyncio
 async def test_batch_invalid_items():
     """POST /v1/batch without items should return 400."""
-    from api.auth import hash_api_key
+    from api.auth import api_key_prefix, hash_api_key
     from api.database import APIKey, async_session_factory
     from api.main import app
 
     async with async_session_factory() as session:
         test_key = f"reval_{uuid.uuid4().hex}"
         key_hash = hash_api_key(test_key)
-        api_key = APIKey(key_hash=key_hash, name="Test Key")
+        api_key = APIKey(key_hash=key_hash, key_prefix=api_key_prefix(test_key), name="Test Key")
         session.add(api_key)
         await session.commit()
         api_key_id = api_key.id
@@ -141,14 +141,14 @@ async def test_batch_invalid_items():
 @pytest.mark.asyncio
 async def test_batch_exceeds_limit():
     """POST /v1/batch with >1000 items should return 400."""
-    from api.auth import hash_api_key
+    from api.auth import api_key_prefix, hash_api_key
     from api.database import APIKey, async_session_factory
     from api.main import app
 
     async with async_session_factory() as session:
         test_key = f"reval_{uuid.uuid4().hex}"
         key_hash = hash_api_key(test_key)
-        api_key = APIKey(key_hash=key_hash, name="Test Key")
+        api_key = APIKey(key_hash=key_hash, key_prefix=api_key_prefix(test_key), name="Test Key")
         session.add(api_key)
         await session.commit()
         api_key_id = api_key.id
