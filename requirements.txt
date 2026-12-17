@@ -26,7 +26,7 @@ python-jose[cryptography]>=3.3.0
 passlib[bcrypt]>=1.7.0
 
 # Reporting
-weasyprint>=62.0
+weasyprint>=70.0
 jinja2>=3.1.0
 
 # CLI
