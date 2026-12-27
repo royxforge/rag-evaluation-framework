@@ -2,7 +2,7 @@
 openai>=1.0.0
 anthropic>=0.25.0
 litellm>=1.30.0
-httpx>=0.27.0
+httpx>=0.29.0
 
 # Embeddings
 sentence-transformers>=6.3.0
