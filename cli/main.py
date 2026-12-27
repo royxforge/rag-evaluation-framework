@@ -300,8 +300,16 @@ def compare(id_a: str, id_b: str, fail_on_regression: float | None):
             return None
 
         metrics_to_compare = [
-            ("Overall", _metric_score(data_a, "overall_score"), _metric_score(data_b, "overall_score")),
-            ("Faithfulness", _metric_score(data_a, "faithfulness"), _metric_score(data_b, "faithfulness")),
+            (
+                "Overall",
+                _metric_score(data_a, "overall_score"),
+                _metric_score(data_b, "overall_score"),
+            ),
+            (
+                "Faithfulness",
+                _metric_score(data_a, "faithfulness"),
+                _metric_score(data_b, "faithfulness"),
+            ),
             (
                 "Hallucination Rate",
                 _metric_score(data_a, "hallucination_rate"),
@@ -322,7 +330,11 @@ def compare(id_a: str, id_b: str, fail_on_regression: float | None):
                 _metric_score(data_a, "context_coverage"),
                 _metric_score(data_b, "context_coverage"),
             ),
-            ("UCM Confidence", _metric_score(data_a, "ucm_confidence"), _metric_score(data_b, "ucm_confidence")),
+            (
+                "UCM Confidence",
+                _metric_score(data_a, "ucm_confidence"),
+                _metric_score(data_b, "ucm_confidence"),
+            ),
         ]
 
         for name, score_a, score_b in metrics_to_compare:

@@ -46,7 +46,7 @@ async def score_hallucination(
     supported_claims = []
     context_hallucinations = []
     factual_hallucinations = []
-    claim_details = []
+    claim_details: list[dict[str, Any]] = []
 
     unverified_claims: list[str] = []
 

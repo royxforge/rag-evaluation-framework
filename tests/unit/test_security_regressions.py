@@ -29,7 +29,6 @@ from rag_evaluation_framework.utils import (
     parse_llm_score,
 )
 
-
 # ---------------------------------------------------------------------------
 # HTML escaping / badge direction / report formatting
 # ---------------------------------------------------------------------------
@@ -129,7 +128,10 @@ def test_parse_llm_score(text, expected):
 
 
 def test_find_json_value_handles_nested_structures_and_prose():
-    text = 'Sure! Here is the result: {"claims": ["claim one", "claim two"], "meta": {"n": 2}} thanks'
+    text = (
+        'Sure! Here is the result: {"claims": ["claim one", "claim two"], '
+        '"meta": {"n": 2}} thanks'
+    )
     assert find_json_value(text, expected_type=list) == ["claim one", "claim two"]
     nested = 'noise {"a": {"b": [1, {"c": 2}]}} tail'
     assert find_json_value(nested, expected_type=dict) == {"a": {"b": [1, {"c": 2}]}}

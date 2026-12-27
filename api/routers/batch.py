@@ -7,7 +7,7 @@ GET /v1/jobs/{job_id} poll batch job status
 from __future__ import annotations
 
 import uuid
-from typing import Any
+from typing import Any, cast
 
 import structlog
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -83,8 +83,8 @@ async def batch_evaluate(
         )
     except Exception:
         logger.exception("Failed to enqueue batch job", job_id=str(job_id))
-        job.status = "failed"
-        job.error = "Failed to enqueue job"
+        setattr(job, "status", "failed")
+        setattr(job, "error", "Failed to enqueue job")
         await db.commit()
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -117,7 +117,9 @@ async def get_job_status(
     result = await db.execute(select(BatchJob).where(BatchJob.id == uid))
     job = result.scalar_one_or_none()
 
-    if job is None or not caller_can_access(api_key_data, job.api_key_id):
+    if job is None or not caller_can_access(
+        api_key_data, cast(uuid.UUID | None, job.api_key_id)
+    ):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Job not found",

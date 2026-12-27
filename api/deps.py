@@ -5,7 +5,6 @@ from __future__ import annotations
 import hashlib
 import hmac
 import os
-import uuid
 
 from fastapi import Depends, HTTPException, Security, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
@@ -20,6 +19,15 @@ from api.security import (
     is_admin_caller,
     is_admin_claims,
 )
+
+__all__ = [
+    "caller_can_access",
+    "get_admin",
+    "get_api_key",
+    "get_owner_id",
+    "is_admin_caller",
+    "require_rate_limit",
+]
 
 security = HTTPBearer()
 

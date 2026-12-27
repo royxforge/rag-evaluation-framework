@@ -10,7 +10,7 @@ import os
 import shutil
 import tempfile
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 from uuid import UUID
 
 import structlog
@@ -94,7 +94,9 @@ async def get_report(
     result = await db.execute(select(EvalResultDB).where(EvalResultDB.id == uid))
     db_row = result.scalar_one_or_none()
 
-    if db_row is None or not caller_can_access(api_key_data, db_row.api_key_id):
+    if db_row is None or not caller_can_access(
+        api_key_data, cast(UUID | None, db_row.api_key_id)
+    ):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Result not found",
@@ -103,30 +105,48 @@ async def get_report(
     # Preserve None for metrics that failed: never reconstruct a failed
     # metric as a plausible numeric 0.0.
     faithfulness = MetricScore(
-        score=db_row.faithfulness_score,
-        details=db_row.faithfulness_details if db_row.faithfulness_details is not None else {},
+        score=cast(float | None, db_row.faithfulness_score),
+        details=(
+            cast(dict[str, Any], db_row.faithfulness_details)
+            if db_row.faithfulness_details is not None
+            else {}
+        ),
     )
     hallucination_rate = MetricScore(
-        score=db_row.hallucination_rate,
-        details=db_row.hallucination_details
+        score=cast(float | None, db_row.hallucination_rate),
+        details=cast(dict[str, Any], db_row.hallucination_details)
         if db_row.hallucination_details is not None
         else {},
     )
     retrieval_precision = MetricScore(
-        score=db_row.retrieval_precision,
-        details=db_row.retrieval_details if db_row.retrieval_details is not None else {},
+        score=cast(float | None, db_row.retrieval_precision),
+        details=(
+            cast(dict[str, Any], db_row.retrieval_details)
+            if db_row.retrieval_details is not None
+            else {}
+        ),
     )
     answer_relevance = MetricScore(
-        score=db_row.answer_relevance,
-        details=db_row.relevance_details if db_row.relevance_details is not None else {},
+        score=cast(float | None, db_row.answer_relevance),
+        details=(
+            cast(dict[str, Any], db_row.relevance_details)
+            if db_row.relevance_details is not None
+            else {}
+        ),
     )
     context_coverage = MetricScore(
-        score=db_row.context_coverage,
-        details=db_row.coverage_details if db_row.coverage_details is not None else {},
+        score=cast(float | None, db_row.context_coverage),
+        details=(
+            cast(dict[str, Any], db_row.coverage_details)
+            if db_row.coverage_details is not None
+            else {}
+        ),
     )
     ucm_confidence = MetricScore(
-        score=db_row.ucm_score,
-        details=db_row.ucm_details if db_row.ucm_details is not None else {},
+        score=cast(float | None, db_row.ucm_score),
+        details=(
+            cast(dict[str, Any], db_row.ucm_details) if db_row.ucm_details is not None else {}
+        ),
     )
 
     def _v(value, default=None):
