@@ -30,6 +30,11 @@ Please include the following information in your report:
 
 This information will help us triage your report more quickly.
 
+## Implementation security notes
+
+- Admin access is separate from ordinary API-key access. Admin routes require an admin-marked credential or the configured bootstrap key; application resources are scoped to their owner.
+- URL/path validation, HTML escaping, and upload cleanup are defense-in-depth controls. They do not replace deployment-level network egress restrictions or private vulnerability reporting.
+
 ## Preferred Languages
 
 We prefer all communications to be in English.

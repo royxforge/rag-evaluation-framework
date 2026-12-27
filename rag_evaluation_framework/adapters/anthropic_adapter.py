@@ -24,15 +24,20 @@ class AnthropicAdapter(LLMAdapter):
         self._client = AsyncAnthropic(api_key=api_key)
 
     async def complete(self, prompt: str, temperature: float = 0.0, **kwargs: Any) -> str:
+        # Snapshot caller kwargs once: mutating them with pop() inside the
+        # retried closure would drop max_tokens on subsequent attempts.
+        max_tokens = kwargs.pop("max_tokens", 4096)
+        extra_kwargs = dict(kwargs)
+
         async def _call() -> str:
             # Passed as a mapping so SDK overload resolution is not pinned to a
             # single signature, and extra provider kwargs stay supported.
             params: dict[str, Any] = {
                 "model": self.model,
-                "max_tokens": kwargs.pop("max_tokens", 4096),
+                "max_tokens": max_tokens,
                 "messages": [{"role": "user", "content": prompt}],
                 "temperature": temperature,
-                **kwargs,
+                **extra_kwargs,
             }
             response = await self._client.messages.create(**params)
             return response.content[0].text if response.content else ""

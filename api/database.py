@@ -56,6 +56,7 @@ class APIKey(Base):
     last_used_at = Column(DateTime(timezone=True), nullable=True)
     request_count = Column(Integer, default=0)
     is_active = Column(Boolean, default=True)
+    is_admin = Column(Boolean, default=False, nullable=False)
     rate_limit_per_hour = Column(Integer, default=100)
 
 

@@ -43,6 +43,14 @@ relevance_threshold: float = 0.3,
     if chunk_embeddings.ndim == 1:
         chunk_embeddings = chunk_embeddings.reshape(1, -1)
 
+    if len(chunk_embeddings) != len(context):
+        # A short/long embedding matrix would silently misalign chunk details
+        # or produce a precision computed against the wrong denominator.
+        raise ValueError(
+            f"Embedding count mismatch: got {len(chunk_embeddings)} chunk "
+            f"embeddings for {len(context)} context chunks"
+        )
+
     # Compute similarity scores
     similarities = []
     for chunk_emb in chunk_embeddings:
@@ -51,7 +59,7 @@ relevance_threshold: float = 0.3,
 
     # Count relevant chunks
     relevant = sum(1 for s in similarities if s >= relevance_threshold)
-    total = len(context)
+    total = len(similarities)
     precision = clamp_score(relevant / total) if total > 0 else 1.0
 
     # MRR (Mean Reciprocal Rank) rank of first relevant chunk

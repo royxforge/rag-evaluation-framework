@@ -107,7 +107,9 @@ class LLMAdapter(ABC):
         except ImportError:
             openai_mod = None
 
-        retries = retries or self._max_retries
+        if retries is None:
+            retries = self._max_retries
+        retries = max(0, int(retries))
         last_exception: Exception | None = None
         for attempt in range(retries + 1):
             try:

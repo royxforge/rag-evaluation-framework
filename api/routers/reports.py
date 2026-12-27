@@ -6,18 +6,25 @@ GET /v1/reports/{result_id} retrieve a stored evaluation result
 
 from __future__ import annotations
 
+import os
+import shutil
+import tempfile
+from pathlib import Path
 from typing import Any
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+import structlog
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, status
+from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.database import EvalResultDB, get_db
-from api.deps import get_api_key
+from api.deps import caller_can_access, get_api_key, get_owner_id, is_admin_caller
 from rag_evaluation_framework import EvalResult
 from rag_evaluation_framework.models import MetricScore
 
+logger = structlog.get_logger()
 router = APIRouter()
 
 
@@ -30,12 +37,16 @@ async def list_reports(
 ) -> list[dict[str, Any]]:
     """List recent evaluation results with summary scores.
 
-    Returns results ordered by creation date (newest first).
-    Useful for dashboards and trend analysis.
+    Results are ordered by creation date (newest first) and scoped to the
+    caller's API key unless the caller is an administrator.
     """
-    result = await db.execute(
-        select(EvalResultDB).order_by(EvalResultDB.created_at.desc()).offset(offset).limit(limit)
-    )
+    stmt = select(EvalResultDB).order_by(EvalResultDB.created_at.desc())
+    if not is_admin_caller(api_key_data):
+        owner_id = get_owner_id(api_key_data)
+        if owner_id is None:
+            return []
+        stmt = stmt.where(EvalResultDB.api_key_id == owner_id)
+    result = await db.execute(stmt.offset(offset).limit(limit))
     rows = result.scalars().all()
     return [
         {
@@ -58,7 +69,8 @@ async def list_reports(
 @router.get("/v1/reports/{result_id}")
 async def get_report(
     result_id: str,
-    format: str = Query("json", regex="^(json|html|pdf)$"),
+    background_tasks: BackgroundTasks,
+    format: str = Query("json", pattern="^(json|html|markdown|pdf)$"),
     db: AsyncSession = Depends(get_db),
     api_key_data: dict = Depends(get_api_key),
 ) -> Any:
@@ -82,86 +94,89 @@ async def get_report(
     result = await db.execute(select(EvalResultDB).where(EvalResultDB.id == uid))
     db_row = result.scalar_one_or_none()
 
-    if db_row is None:
+    if db_row is None or not caller_can_access(api_key_data, db_row.api_key_id):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Result not found",
         )
 
-    def _col(value, fallback):
-        return value if value is not None else fallback
-
+    # Preserve None for metrics that failed: never reconstruct a failed
+    # metric as a plausible numeric 0.0.
     faithfulness = MetricScore(
-        score=_col(db_row.faithfulness_score, 0.0),
-        details=_col(db_row.faithfulness_details, {}),
+        score=db_row.faithfulness_score,
+        details=db_row.faithfulness_details if db_row.faithfulness_details is not None else {},
     )
     hallucination_rate = MetricScore(
-        score=_col(db_row.hallucination_rate, 0.0),
-        details=_col(db_row.hallucination_details, {}),
+        score=db_row.hallucination_rate,
+        details=db_row.hallucination_details
+        if db_row.hallucination_details is not None
+        else {},
     )
     retrieval_precision = MetricScore(
-        score=_col(db_row.retrieval_precision, 0.0),
-        details=_col(db_row.retrieval_details, {}),
+        score=db_row.retrieval_precision,
+        details=db_row.retrieval_details if db_row.retrieval_details is not None else {},
     )
     answer_relevance = MetricScore(
-        score=_col(db_row.answer_relevance, 0.0),
-        details=_col(db_row.relevance_details, {}),
+        score=db_row.answer_relevance,
+        details=db_row.relevance_details if db_row.relevance_details is not None else {},
     )
     context_coverage = MetricScore(
-        score=_col(db_row.context_coverage, 0.0),
-        details=_col(db_row.coverage_details, {}),
+        score=db_row.context_coverage,
+        details=db_row.coverage_details if db_row.coverage_details is not None else {},
     )
     ucm_confidence = MetricScore(
-        score=_col(db_row.ucm_score, 0.0),
-        details=_col(db_row.ucm_details, {}),
+        score=db_row.ucm_score,
+        details=db_row.ucm_details if db_row.ucm_details is not None else {},
     )
+
     def _v(value, default=None):
         return value if value is not None else default
 
-    _id = str(db_row.id)
-    _question = _v(db_row.question, "")
-    _answer = _v(db_row.answer, "")
-    _overall_score = _v(db_row.overall_score, 0.0)
-    _metadata = _v(db_row.extra_metadata, {})
-    _latency_ms = _v(db_row.latency_ms, 0)
-    _context = _v(db_row.context, [])
-
     eval_result = EvalResult(
-        id=_id,
-        question=_question,
-        context=_context,
-        answer=_answer,
-        overall_score=_overall_score,
+        id=str(db_row.id),
+        question=_v(db_row.question, ""),
+        context=_v(db_row.context, []),
+        answer=_v(db_row.answer, ""),
+        overall_score=_v(db_row.overall_score, 0.0),
         faithfulness=faithfulness,
         hallucination_rate=hallucination_rate,
         retrieval_precision=retrieval_precision,
         answer_relevance=answer_relevance,
         context_coverage=context_coverage,
         ucm_confidence=ucm_confidence,
-        metadata=_metadata,
-        latency_ms=_latency_ms,
+        metadata=_v(db_row.extra_metadata, {}),
+        latency_ms=_v(db_row.latency_ms, 0),
     )
 
     if format == "json":
         return eval_result.model_dump()
-    elif format == "html":
-        from fastapi.responses import HTMLResponse
-
+    if format == "html":
         return HTMLResponse(content=eval_result.report(format="html"))
-    elif format == "pdf":
-        import tempfile
+    if format == "markdown":
+        return PlainTextResponse(
+            content=eval_result.report(format="markdown"),
+            media_type="text/markdown; charset=utf-8",
+        )
 
-        from fastapi.responses import FileResponse
+    # format == "pdf"
+    from rag_evaluation_framework.report import ReportBuilder
 
-        from rag_evaluation_framework.report import ReportBuilder
-
-        builder = ReportBuilder(eval_result)
-        tmp = tempfile.NamedTemporaryFile(suffix=".pdf", delete=False)
-        try:
-            path = builder.to_pdf(tmp.name)
-            return FileResponse(
-                path, media_type="application/pdf", filename=f"report_{result_id[:8]}.pdf"
-            )
-        except Exception:
-            # Fallback to HTML
-            return HTMLResponse(content=eval_result.report(format="html"))
+    builder = ReportBuilder(eval_result)
+    tmpdir = tempfile.mkdtemp(prefix="rag_eval_report_")
+    pdf_path = os.path.join(tmpdir, "report.pdf")
+    try:
+        path = builder.to_pdf(pdf_path)
+        if str(path).lower().endswith(".html"):
+            # WeasyPrint unavailable: to_pdf wrote an HTML fallback. Serve it
+            # as HTML (not as application/pdf) and clean up the temp dir.
+            content = Path(path).read_text(encoding="utf-8")
+            shutil.rmtree(tmpdir, ignore_errors=True)
+            return HTMLResponse(content=content)
+        background_tasks.add_task(shutil.rmtree, tmpdir, ignore_errors=True)
+        return FileResponse(
+            path, media_type="application/pdf", filename=f"report_{result_id[:8]}.pdf"
+        )
+    except Exception:
+        logger.exception("PDF report generation failed", result_id=result_id)
+        shutil.rmtree(tmpdir, ignore_errors=True)
+        return HTMLResponse(content=eval_result.report(format="html"))

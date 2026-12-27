@@ -2,11 +2,28 @@
 
 from __future__ import annotations
 
+import html
 import uuid
 from datetime import datetime, timezone
 from typing import Any, Literal, Optional, overload
 
 from pydantic import BaseModel, Field
+
+# Metrics whose score is a rate where lower is better (0.0 = clean).
+LOWER_IS_BETTER_METRICS = frozenset({"hallucination_rate"})
+
+
+def quality_score(metric_name: str, score: float) -> float:
+    """Convert a stored metric score to a higher-is-better quality value."""
+    return 1.0 - score if metric_name in LOWER_IS_BETTER_METRICS else score
+
+
+def _badge_class(quality: float) -> str:
+    if quality >= 0.8:
+        return "badge-green"
+    if quality >= 0.6:
+        return "badge-amber"
+    return "badge-red"
 
 
 class MetricScore(BaseModel):
@@ -131,6 +148,7 @@ class EvalResult(BaseModel):
                 if self.overall_score >= 0.6
                 else "red"
             )
+            esc = html.escape
             lines = [
                 "<!DOCTYPE html>",
                 '<html><head><meta charset="utf-8">'
@@ -162,48 +180,44 @@ class EvalResult(BaseModel):
                 f"style='background:{score_color}20;"
                 f"color:{score_color}'>",
                 f"Overall Score: {self.overall_score:.3f}</div>",
-                f"<p><strong>Question:</strong> {self.question}</p>",
-                f"<p><strong>Answer:</strong> {self.answer}</p>",
+                f"<p><strong>Question:</strong> {esc(self.question)}</p>",
+                f"<p><strong>Answer:</strong> {esc(self.answer)}</p>",
                 f"<p><strong>Latency:</strong> {self.latency_ms}ms</p>",
                 "<h2>Metrics</h2>",
                 "<table><tr><th>Metric</th><th>Score</th>"
                 "<th>Confidence</th><th>Explanation</th></tr>",
             ]
-            for name, metric in [
-                ("Faithfulness", self.faithfulness),
-                ("Hallucination Rate", self.hallucination_rate),
-                ("Retrieval Precision", self.retrieval_precision),
-                ("Answer Relevance", self.answer_relevance),
-                ("Context Coverage", self.context_coverage),
-                ("UCM Confidence", self.ucm_confidence),
+            for name, metric_key, metric in [
+                ("Faithfulness", "faithfulness", self.faithfulness),
+                ("Hallucination Rate", "hallucination_rate", self.hallucination_rate),
+                ("Retrieval Precision", "retrieval_precision", self.retrieval_precision),
+                ("Answer Relevance", "answer_relevance", self.answer_relevance),
+                ("Context Coverage", "context_coverage", self.context_coverage),
+                ("UCM Confidence", "ucm_confidence", self.ucm_confidence),
             ]:
                 if metric.score is None:
                     badge_class = "badge-amber"
                     score_text = "n/a"
                 else:
-                    badge_class = (
-                        "badge-green"
-                        if metric.score >= 0.8
-                        else "badge-amber"
-                        if metric.score >= 0.6
-                        else "badge-red"
+                    badge_class = _badge_class(
+                        quality_score(metric_key, metric.score)
                     )
                     score_text = f"{metric.score:.3f}"
                 expl = metric.explanation[:80]
                 if len(metric.explanation) > 80:
                     expl += "..."
                 lines.append(
-                    f"<tr><td>{name}</td>"
+                    f"<tr><td>{esc(name)}</td>"
                     f"<td><span class='badge {badge_class}'>"
                     f"{score_text}</span></td>"
                     f"<td>{metric.confidence:.2f}</td>"
-                    f"<td>{expl}</td></tr>"
+                    f"<td>{esc(expl)}</td></tr>"
                 )
             lines.append("</table>")
             lines.append("</body></html>")
             return "\n".join(lines)
         else:
-            return self.model_dump()
+            raise ValueError(f"Unknown format: {format}")
 
 
 class EvalRequest(BaseModel):

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import re
 from typing import Any
 
@@ -71,17 +72,24 @@ def compute_rouge_l(reference: str, hypothesis: str) -> float:
 
 
 def compute_bleu(reference: str, hypothesis: str, max_n: int = 4) -> float:
-    """Compute a simplified BLEU score."""
+    """Compute a simplified corpus-style BLEU score for a single sentence pair.
+
+    Uses the standard exponential brevity penalty and epsilon smoothing for
+    zero n-gram precisions (short sentences otherwise collapse to 0).
+    """
     ref_tokens = reference.lower().split()
     hyp_tokens = hypothesis.lower().split()
-    if not hyp_tokens:
+    if not hyp_tokens or not ref_tokens:
         return 0.0
 
-    # Brevity penalty
-    bp = min(1.0, float(len(ref_tokens)) / len(hyp_tokens)) if hyp_tokens else 0.0
+    # Standard brevity penalty: exp(1 - r/c) when hypothesis is shorter.
+    if len(hyp_tokens) >= len(ref_tokens):
+        bp = 1.0
+    else:
+        bp = math.exp(1.0 - len(ref_tokens) / len(hyp_tokens))
 
     # N-gram precision
-    scores = []
+    scores: list[float] = []
     for n in range(1, min(max_n, len(hyp_tokens)) + 1):
         hyp_ngrams: dict[str, int] = {}
         for i in range(len(hyp_tokens) - n + 1):
@@ -106,8 +114,143 @@ def compute_bleu(reference: str, hypothesis: str, max_n: int = 4) -> float:
     if not scores:
         return 0.0
 
-    geo_mean = np.exp(np.mean(np.log(scores))) if all(s > 0 for s in scores) else 0.0
-    return float(bp * geo_mean)
+    # Epsilon smoothing so a single missing higher-order n-gram does not zero
+    # out the whole score for short answers.
+    eps = 1e-9
+    log_sum = sum(math.log(s) if s > 0 else math.log(eps) for s in scores)
+    geo_mean = math.exp(log_sum / len(scores))
+    return float(min(1.0, bp * geo_mean))
+
+
+def find_json_value(
+    text: str,
+    *,
+    expected_type: type | tuple[type, ...] | None = None,
+    required_key: str | None = None,
+) -> Any | None:
+    """Return the first JSON value embedded in ``text`` matching constraints.
+
+    Handles nested arrays/objects and surrounding prose; returns ``None`` if
+    no matching JSON value can be decoded.
+    """
+    if not isinstance(text, str) or not text.strip():
+        return None
+
+    def _matches(value: Any) -> bool:
+        if expected_type is not None and not isinstance(value, expected_type):
+            return False
+        if required_key is not None and (
+            not isinstance(value, dict) or required_key not in value
+        ):
+            return False
+        return True
+
+    stripped = text.strip()
+    try:
+        value = json.loads(stripped)
+        if _matches(value):
+            return value
+    except (json.JSONDecodeError, ValueError):
+        pass
+
+    decoder = json.JSONDecoder()
+    for idx, ch in enumerate(text):
+        if ch not in "[{":
+            continue
+        try:
+            value, _ = decoder.raw_decode(text, idx)
+        except (json.JSONDecodeError, ValueError):
+            continue
+        if _matches(value):
+            return value
+    return None
+
+
+def parse_json_list(text: str) -> list[str]:
+    """Parse a JSON array of strings from an LLM response.
+
+    Falls back to non-JSON, non-empty lines only when no JSON array can be
+    decoded; structural JSON fragments are never returned as claims.
+    """
+    value = find_json_value(text, expected_type=list)
+    if value is not None:
+        return [str(item) for item in value if item]
+
+    lines: list[str] = []
+    for line in text.split("\n"):
+        line = line.strip().strip('"').strip("-").strip("*").strip()
+        if not line or len(line) <= 5:
+            continue
+        if line[0] in "[{]}," or line.endswith((",", "[", "{")):
+            continue
+        lines.append(line)
+    return lines
+
+
+def _normalize_llm_number(value: float) -> float | None:
+    """Normalize a parsed numeric score onto the 0-1 scale.
+
+    Returns None for non-finite or ambiguous out-of-range values instead of
+    fabricating a score.
+    """
+    if not math.isfinite(value):
+        return None
+    if 0.0 <= value <= 1.0:
+        return clamp_score(value)
+    if float(value).is_integer():
+        if 1 < value <= 10:
+            return clamp_score(value / 10.0)
+        if 10 < value <= 100:
+            return clamp_score(value / 100.0)
+    return None
+
+
+def parse_llm_score(text: str) -> float | None:
+    """Parse a 0-1 score from an LLM grading response.
+
+    Recognises plain numbers, fractions ("8/10", "8 out of 10"), percentages,
+    and labelled scores ("Score: 0.8"). Returns None when no unambiguous score
+    is present rather than grabbing an unrelated number (e.g. a year).
+    """
+    if not isinstance(text, str):
+        return None
+    stripped = text.strip()
+    if not stripped:
+        return None
+
+    try:
+        return _normalize_llm_number(float(stripped))
+    except ValueError:
+        pass
+
+    match = re.search(
+        r"(-?\d+(?:\.\d+)?)\s*(?:/|out\s+of)\s*(\d+(?:\.\d+)?)",
+        stripped,
+        re.IGNORECASE,
+    )
+    if match:
+        denom = float(match.group(2))
+        if denom > 0:
+            return _normalize_llm_number(float(match.group(1)) / denom)
+
+    match = re.search(r"(-?\d+(?:\.\d+)?)\s*%", stripped)
+    if match:
+        return _normalize_llm_number(float(match.group(1)) / 100.0)
+
+    match = re.search(
+        r"(?:score|rating|relevance|coverage|grade)\s*(?:is|of|:|=)?\s*(-?\d+(?:\.\d+)?)",
+        stripped,
+        re.IGNORECASE,
+    )
+    if match:
+        return _normalize_llm_number(float(match.group(1)))
+
+    # Fall back to a single unambiguous number only (avoids picking years or
+    # counts out of prose).
+    numbers = re.findall(r"-?\d+(?:\.\d+)?", stripped)
+    if len(numbers) == 1:
+        return _normalize_llm_number(float(numbers[0]))
+    return None
 
 
 def jaccard_similarity(set_a: set[Any], set_b: set[Any]) -> float:

@@ -55,6 +55,10 @@ def find_regressions(metrics_to_compare, threshold: float):
     """
     regressed = []
     for name, score_a, score_b in metrics_to_compare:
+        # Failed metrics (None) cannot be compared; skip them rather than
+        # crashing on subtraction or reporting a bogus regression.
+        if score_a is None or score_b is None:
+            continue
         delta = score_b - score_a
         if name in _LOWER_IS_BETTER:
             worse = delta > threshold
@@ -205,7 +209,10 @@ def batch(input_file: str, llm: str, output: str):
 
     console.print(f"\n[green]✓[/green] {len(results)} results saved to {output_path}")
 
-    # Summary stats
+    # Summary stats (guard against an empty input file)
+    if not results:
+        console.print("[yellow]No items were evaluated; no summary statistics.[/yellow]")
+        return
     avg_overall = sum(r.overall_score for r in results) / len(results)
     console.print(f" Average overall score: {avg_overall:.3f}")
 
@@ -213,7 +220,12 @@ def batch(input_file: str, llm: str, output: str):
 @cli.command()
 @click.option("--id", "result_id", required=True, help="Result UUID")
 @click.option(
-    "--format", "-f", "format_type", default="html", help="Output format: json, html, markdown"
+    "--format",
+    "-f",
+    "format_type",
+    type=click.Choice(["json", "html", "markdown", "pdf"]),
+    default="html",
+    help="Output format: json, html, markdown, pdf",
 )
 @click.option("--output", "-o", required=True, help="Output file path")
 def report(result_id: str, format_type: str, output: str):
@@ -226,15 +238,18 @@ def report(result_id: str, format_type: str, output: str):
     try:
         headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
         response = httpx.get(
-            f"{api_url}/v1/reports/{result_id}?format={format_type}",
+            f"{api_url}/v1/reports/{result_id}",
+            params={"format": format_type},
             headers=headers,
             timeout=30.0,
         )
         response.raise_for_status()
 
         output_path = Path(output)
-        with open(output_path, "w", encoding="utf-8") as f:
-            f.write(response.text)
+        # Write raw bytes so binary formats (PDF) are not corrupted by text
+        # decoding/re-encoding.
+        with open(output_path, "wb") as f:
+            f.write(response.content)
         console.print(f"[green]✓[/green] Report saved to {output_path}")
     except Exception as e:
         console.print(f"[red]Error fetching report:[/red] {e}")
@@ -276,41 +291,46 @@ def compare(id_a: str, id_b: str, fail_on_regression: float | None):
         table.add_column("Result B", justify="right")
         table.add_column("Delta", justify="right")
 
+        def _metric_score(data: dict, key: str):
+            if key == "overall_score":
+                return data.get(key)
+            metric = data.get(key)
+            if isinstance(metric, dict):
+                return metric.get("score")
+            return None
+
         metrics_to_compare = [
-            ("Overall", data_a.get("overall_score", 0), data_b.get("overall_score", 0)),
-            (
-                "Faithfulness",
-                data_a.get("faithfulness", {}).get("score", 0),
-                data_b.get("faithfulness", {}).get("score", 0),
-            ),
+            ("Overall", _metric_score(data_a, "overall_score"), _metric_score(data_b, "overall_score")),
+            ("Faithfulness", _metric_score(data_a, "faithfulness"), _metric_score(data_b, "faithfulness")),
             (
                 "Hallucination Rate",
-                data_a.get("hallucination_rate", {}).get("score", 0),
-                data_b.get("hallucination_rate", {}).get("score", 0),
+                _metric_score(data_a, "hallucination_rate"),
+                _metric_score(data_b, "hallucination_rate"),
             ),
             (
                 "Retrieval Precision",
-                data_a.get("retrieval_precision", {}).get("score", 0),
-                data_b.get("retrieval_precision", {}).get("score", 0),
+                _metric_score(data_a, "retrieval_precision"),
+                _metric_score(data_b, "retrieval_precision"),
             ),
             (
                 "Answer Relevance",
-                data_a.get("answer_relevance", {}).get("score", 0),
-                data_b.get("answer_relevance", {}).get("score", 0),
+                _metric_score(data_a, "answer_relevance"),
+                _metric_score(data_b, "answer_relevance"),
             ),
             (
                 "Context Coverage",
-                data_a.get("context_coverage", {}).get("score", 0),
-                data_b.get("context_coverage", {}).get("score", 0),
+                _metric_score(data_a, "context_coverage"),
+                _metric_score(data_b, "context_coverage"),
             ),
-            (
-                "UCM Confidence",
-                data_a.get("ucm_confidence", {}).get("score", 0),
-                data_b.get("ucm_confidence", {}).get("score", 0),
-            ),
+            ("UCM Confidence", _metric_score(data_a, "ucm_confidence"), _metric_score(data_b, "ucm_confidence")),
         ]
 
         for name, score_a, score_b in metrics_to_compare:
+            if score_a is None or score_b is None:
+                table.add_row(
+                    name, _fmt_score(score_a), _fmt_score(score_b), "n/a"
+                )
+                continue
             delta = score_b - score_a
             delta_str = f"+{delta:.3f}" if delta >= 0 else f"{delta:.3f}"
             table.add_row(name, f"{score_a:.3f}", f"{score_b:.3f}", delta_str)
@@ -342,7 +362,13 @@ def compare(id_a: str, id_b: str, fail_on_regression: float | None):
 @cli.command()
 @click.option("--port", "-p", default=8000, help="Port to serve on")
 @click.option("--host", default="127.0.0.1", help="Host to bind to")
-def serve(port: int, host: str):
+@click.option(
+    "--reload",
+    is_flag=True,
+    default=False,
+    help="Enable auto-reload for local development (not recommended in production).",
+)
+def serve(port: int, host: str, reload: bool):
     """Start the RAG Evaluation Framework API server directly."""
     # Lazy import to avoid requiring API dependencies for core CLI commands
     try:
@@ -361,7 +387,7 @@ def serve(port: int, host: str):
         "api.main:app",
         host=host,
         port=port,
-        reload=True,
+        reload=reload,
         log_level="info",
     )
 
@@ -408,8 +434,21 @@ LOG_LEVEL=INFO
 RAG_EVALUATION_FRAMEWORK_API_URL=http://localhost:8000
 """
 
-    with open(env_path, "w", encoding="utf-8") as f:
-        f.write(env_content)
+    # Restrict permissions: the file contains API keys and the JWT secret.
+    fd = os.open(env_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(env_content)
+    except Exception:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+        raise
+    try:
+        os.chmod(env_path, 0o600)
+    except OSError:
+        pass
 
     console.print(f"\n[green]✓[/green] Configuration saved to {env_path}")
     console.print(

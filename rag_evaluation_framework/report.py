@@ -2,9 +2,22 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
-from rag_evaluation_framework.models import EvalResult
+from rag_evaluation_framework.models import EvalResult, quality_score
+
+
+def _html_fallback_path(output_path: str) -> str:
+    """Return the sibling ``.html`` path for a PDF fallback output.
+
+    ``str.replace('.pdf', '.html')`` corrupts paths whose *directory* contains
+    ``.pdf``; ``Path.with_suffix`` only touches the final extension.
+    """
+    path = Path(output_path)
+    if path.suffix.lower() == ".pdf":
+        return str(path.with_suffix(".html"))
+    return str(path.with_name(path.name + ".html"))
 
 
 class ReportBuilder:
@@ -45,7 +58,7 @@ class ReportBuilder:
             HTML(string=html_content).write_pdf(output_path)
         except (ImportError, OSError):
             # Fallback: save as HTML when WeasyPrint or its system deps are missing
-            html_path = output_path.replace(".pdf", ".html")
+            html_path = _html_fallback_path(output_path)
             with open(html_path, "w", encoding="utf-8") as f:
                 f.write(html_content)
             output_path = html_path
@@ -61,6 +74,7 @@ class ReportBuilder:
             Badge URL string.
         """
         score: float | None
+        metric_key = metric
         if metric == "overall_score":
             score = self.result.overall_score
             label = "overall"
@@ -73,7 +87,10 @@ class ReportBuilder:
                 return ""
             label = metric.replace("_", " ")
 
-        color = "green" if score >= 0.8 else "orange" if score >= 0.6 else "red"
+        # Lower-is-better metrics (hallucination_rate) are coloured by their
+        # inverted quality value so a low rate is green, not red.
+        quality = quality_score(metric_key, score)
+        color = "green" if quality >= 0.8 else "orange" if quality >= 0.6 else "red"
         pct = int(score * 100)
         return f"https://img.shields.io/badge/{label}-{pct}%25-{color}"
 

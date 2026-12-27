@@ -43,6 +43,7 @@
 - [Configuration Reference](#configuration-reference)
 - [Benchmarking](#benchmarking)
 - [Related Work](#related-work)
+- [Reliability and Security](#reliability-and-security)
 - [Citation](#citation)
 
 ---
@@ -612,6 +613,11 @@ One benchmark result worth calling out explicitly: score reliability under the M
 - [Loss Landscape Analysis](https://github.com/royxforge/loss-landscape-analysis) - The calibration analysis there (BCE vs MSE, label smoothing for better-calibrated outputs) directly informs how LLM judges are prompted in this library. Overconfident judge responses are a known failure mode; the prompts here are designed to elicit calibrated, hedged evaluations rather than binary 0/1 scores.
 
 ---
+
+## Reliability and Security
+
+- Administrative endpoints now require an admin credential (an admin-marked API key/JWT claim or the configured `ADMIN_API_KEY` bootstrap); ordinary keys remain scoped to their own resources.
+- User-controlled URLs and paths are validated, rendered report HTML is escaped, and temporary upload files are cleaned up to reduce SSRF, traversal, injection, and retention risks.
 
 ## Citation
 

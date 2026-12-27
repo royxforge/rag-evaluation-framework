@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import re
 from typing import Any
 
@@ -12,7 +11,7 @@ from rag_evaluation_framework.prompts import (
     FAITHFULNESS_DECOMPOSE_PROMPT,
     FAITHFULNESS_VERIFY_PROMPT,
 )
-from rag_evaluation_framework.utils import clamp_score, extract_claims
+from rag_evaluation_framework.utils import clamp_score, extract_claims, parse_json_list
 
 
 async def score_faithfulness(
@@ -129,40 +128,17 @@ def _is_supported_verdict(text: str) -> bool:
     """Return True only for an explicit SUPPORTED verdict.
 
     A bare ``in`` check matches ``NOT_SUPPORTED`` too (it contains the
-    substring ``SUPPORTED``). Require the verdict token at a word boundary
-    and reject an explicit NOT_SUPPORTED verdict first.
+    substring ``SUPPORTED``). Reject an explicit negative verdict first, then
+    look for the standalone positive token anywhere in the reply ("The claim
+    is SUPPORTED" is accepted; "UNSUPPORTED" is not because it has no word
+    boundary before SUPPORTED).
     """
     upper = text.strip().upper()
-    if re.search(r"\bNOT[_\s-]*SUPPORTED\b", upper):
+    if re.search(r"\b(?:NOT[_\s-]*SUPPORTED|UNSUPPORTED)\b", upper):
         return False
-    return re.search(r"^\s*SUPPORTED\b", upper) is not None
+    return re.search(r"\bSUPPORTED\b", upper) is not None
 
 
 def _parse_json_list(text: str) -> list[str]:
     """Parse a JSON array of strings from LLM response."""
-    # Try direct JSON parse
-    text = text.strip()
-    try:
-        result = json.loads(text)
-        if isinstance(result, list):
-            return [str(item) for item in result if item]
-    except json.JSONDecodeError:
-        pass
-
-    # Try to extract JSON array from text
-    match = re.search(r"\[.*?\]", text, re.DOTALL)
-    if match:
-        try:
-            result = json.loads(match.group())
-            if isinstance(result, list):
-                return [str(item) for item in result if item]
-        except (json.JSONDecodeError, ValueError):
-            pass
-
-    # Fallback: split by lines or bullet points
-    lines = []
-    for line in text.split("\n"):
-        line = line.strip().strip('"').strip("-").strip("*").strip()
-        if line and len(line) > 5:
-            lines.append(line)
-    return lines
+    return parse_json_list(text)

@@ -2,14 +2,13 @@
 
 from __future__ import annotations
 
-import json
 import re
 from typing import Any
 
 from rag_evaluation_framework.adapters.base import LLMAdapter
 from rag_evaluation_framework.models import MetricScore
 from rag_evaluation_framework.prompts import HALLUCINATION_VERIFY_PROMPT
-from rag_evaluation_framework.utils import clamp_score, extract_claims
+from rag_evaluation_framework.utils import clamp_score, extract_claims, find_json_value
 
 
 async def score_hallucination(
@@ -74,8 +73,8 @@ async def score_hallucination(
             )
             continue
 
-        is_grounded = result.get("grounded", False)
-        is_factual = result.get("factual", False)
+        is_grounded = _coerce_bool(result.get("grounded")) is True
+        is_factual = _coerce_bool(result.get("factual")) is True
         reason = result.get("reason", "")
 
         if is_grounded:
@@ -155,27 +154,74 @@ async def score_hallucination(
     )
 
 
-def _parse_verification(text: str) -> dict[str, Any]:
-    """Parse the LLM verification response."""
-    text = text.strip()
-    try:
-        result = json.loads(text)
-        if isinstance(result, dict):
-            return result
-    except json.JSONDecodeError:
-        pass
+def _coerce_bool(value: Any) -> bool | None:
+    """Strictly coerce a parsed JSON/text boolean value.
 
-    # Try to extract JSON block
-    match = re.search(r"\{.*\}", text, re.DOTALL)
-    if match:
-        try:
-            result = json.loads(match.group())
-            if isinstance(result, dict):
-                return result
-        except (json.JSONDecodeError, ValueError):
-            pass
+    Strings are a common LLM response shape; Python truthiness would treat
+    ``"false"`` as True, so only explicit representations are accepted.
+    """
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        lowered = value.strip().lower()
+        if lowered in ("true", "yes", "1"):
+            return True
+        if lowered in ("false", "no", "0"):
+            return False
+        return None
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        if value == 1:
+            return True
+        if value == 0:
+            return False
+    return None
 
-    # Fallback parsing
-    grounded = "true" in text.lower() and "grounded" in text.lower()
-    factual = "factual" in text.lower() and "true" in text.lower()
-    return {"grounded": grounded, "factual": factual, "reason": text[:100]}
+
+def _parse_verification(text: str) -> dict[str, Any] | None:
+    """Parse the LLM verification response.
+
+    Returns a dict with boolean ``grounded``/``factual`` values, or None when
+    the response cannot be interpreted (which leaves the claim unverified
+    instead of fabricating a hallucination verdict).
+    """
+    if not isinstance(text, str):
+        return None
+    stripped = text.strip()
+    if not stripped:
+        return None
+
+    result = find_json_value(
+        stripped, expected_type=dict, required_key="grounded"
+    )
+    if isinstance(result, dict):
+        grounded = _coerce_bool(result.get("grounded"))
+        if grounded is None:
+            return None
+        factual = _coerce_bool(result.get("factual"))
+        if factual is None:
+            factual = False
+        reason = result.get("reason", "")
+        return {
+            "grounded": grounded,
+            "factual": factual,
+            "reason": reason if isinstance(reason, str) else str(reason),
+        }
+
+    # Fallback: key/value text such as "grounded: false, factual: true".
+    grounded_match = re.search(
+        r"grounded\s*[:=]\s*(true|false|yes|no|1|0)\b", stripped, re.IGNORECASE
+    )
+    if not grounded_match:
+        return None
+    grounded = _coerce_bool(grounded_match.group(1))
+    if grounded is None:
+        return None
+    factual_match = re.search(
+        r"factual\s*[:=]\s*(true|false|yes|no|1|0)\b", stripped, re.IGNORECASE
+    )
+    factual_val = _coerce_bool(factual_match.group(1)) if factual_match else None
+    return {
+        "grounded": grounded,
+        "factual": factual_val if factual_val is not None else False,
+        "reason": stripped[:100],
+    }

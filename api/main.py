@@ -79,8 +79,6 @@ def create_app() -> FastAPI:
     @app.get("/health")
     async def health_check():
         """Health check endpoint."""
-        import redis.asyncio as aioredis
-
         db_status = "unknown"
         redis_status = "unknown"
 
@@ -96,12 +94,11 @@ def create_app() -> FastAPI:
         except Exception:
             db_status = "error"
 
-        # Check Redis
+        # Check Redis (shared client; no per-call connection leak)
         try:
-            redis_url = os.environ.get("REDIS_URL", "redis://localhost:6379/0")
-            r = aioredis.from_url(redis_url, decode_responses=True)
-            await r.ping()
-            redis_status = "ok"
+            from api.rate_limit import ping_redis
+
+            redis_status = "ok" if await ping_redis() else "error"
         except Exception:
             redis_status = "error"
 

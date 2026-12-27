@@ -6,9 +6,6 @@ Uses multi-sample consistency analysis: semantic, lexical, and factual overlap.
 
 from __future__ import annotations
 
-import json
-import re
-
 import numpy as np
 
 from rag_evaluation_framework.adapters.base import LLMAdapter
@@ -21,6 +18,7 @@ from rag_evaluation_framework.utils import (
     cosine_similarity,
     extract_claims,
     jaccard_similarity,
+    parse_json_list,
 )
 
 # Number of samples to generate
@@ -99,21 +97,25 @@ Answer the question concisely using only the information from the context."""
         )
 
     # Step 2: Compute semantic consistency
+    embeddings = None
+    embedding_error: str | None = None
     try:
-        embeddings = await adapter.embed(samples)
-        if embeddings.ndim == 1:
-            embeddings = embeddings.reshape(1, -1)
-    except Exception:
-        embeddings = None
+        candidate = await adapter.embed(samples)
+        if candidate.ndim == 1:
+            candidate = candidate.reshape(1, -1)
+        if candidate.shape[0] == len(samples) and candidate.shape[0] > 1:
+            embeddings = candidate
+    except Exception as exc:
+        embedding_error = str(exc)
 
-    semantic_consistency = 0.0
-    if embeddings is not None and len(embeddings) > 1:
+    semantic_consistency: float | None = None
+    if embeddings is not None:
         pairwise_sims = []
         for i in range(len(embeddings)):
             for j in range(i + 1, len(embeddings)):
                 sim = cosine_similarity(embeddings[i], embeddings[j])
                 pairwise_sims.append(sim)
-        semantic_consistency = float(np.mean(pairwise_sims)) if pairwise_sims else 0.0
+        semantic_consistency = float(np.mean(pairwise_sims)) if pairwise_sims else None
 
     # Step 3: Compute lexical consistency (BLEU + ROUGE-L)
     lexical_scores = []
@@ -144,18 +146,33 @@ Answer the question concisely using only the information from the context."""
 
     factual_overlap = float(np.mean(factual_overlaps)) if factual_overlaps else 0.0
 
-    # Step 5: Compute weighted UCM score
-    ucm_score = (
-        SEMANTIC_WEIGHT * clamp_score(semantic_consistency)
-        + FACTUAL_WEIGHT * clamp_score(factual_overlap)
-        + LEXICAL_WEIGHT * clamp_score(lexical_consistency)
+    # Step 5: Compute weighted UCM score. If the semantic component could not
+    # be computed (e.g. embeddings unavailable), renormalize the remaining
+    # weights instead of silently scoring it as 0.0 with full weight.
+    components: dict[str, float] = {
+        "factual": clamp_score(factual_overlap),
+        "lexical": clamp_score(lexical_consistency),
+    }
+    weights: dict[str, float] = {
+        "factual": FACTUAL_WEIGHT,
+        "lexical": LEXICAL_WEIGHT,
+    }
+    if semantic_consistency is not None:
+        components["semantic"] = clamp_score(semantic_consistency)
+        weights["semantic"] = SEMANTIC_WEIGHT
+    total_weight = sum(weights.values())
+    effective_weights = {k: w / total_weight for k, w in weights.items()}
+    ucm_score = clamp_score(
+        sum(effective_weights[k] * components[k] for k in components)
     )
-    ucm_score = clamp_score(ucm_score)
 
     # Build explanation
+    semantic_display = (
+        f"{semantic_consistency:.3f}" if semantic_consistency is not None else "n/a"
+    )
     explanation_parts = [
         f"UCM score {ucm_score:.3f}: "
-        f"semantic_consistency={semantic_consistency:.3f}, "
+        f"semantic_consistency={semantic_display}, "
         f"factual_overlap={factual_overlap:.3f}, "
         f"lexical_consistency={lexical_consistency:.3f}."
     ]
@@ -174,7 +191,11 @@ Answer the question concisely using only the information from the context."""
         explanation_parts.append(
             "The model makes different factual claims across samples high uncertainty."
         )
-    elif semantic_consistency > 0.9 and lexical_consistency < 0.5:
+    elif (
+        semantic_consistency is not None
+        and semantic_consistency > 0.9
+        and lexical_consistency < 0.5
+    ):
         explanation_parts.append(
             "Semantic similarity is high but lexical overlap is low the model conveys "
             "the same meaning using different words, indicating robust understanding."
@@ -185,16 +206,18 @@ Answer the question concisely using only the information from the context."""
     details = {
         "num_samples": len(samples),
         "samples": samples[:5],
-        "semantic_consistency": float(semantic_consistency),
+        "semantic_consistency": (
+            float(semantic_consistency) if semantic_consistency is not None else None
+        ),
         "lexical_consistency": float(lexical_consistency),
         "factual_overlap": float(factual_overlap),
         "pairwise_lexical_scores": [float(s) for s in lexical_scores[:10]],
-        "weights": {
-            "semantic": SEMANTIC_WEIGHT,
-            "factual": FACTUAL_WEIGHT,
-            "lexical": LEXICAL_WEIGHT,
-        },
+        "weights": effective_weights,
     }
+    if semantic_consistency is None:
+        details["semantic_unavailable"] = True
+        if embedding_error:
+            details["semantic_error"] = embedding_error
 
     # Confidence in the UCM estimate itself higher with more samples
     meta_confidence = clamp_score(min(1.0, len(samples) / 8.0))
@@ -206,26 +229,4 @@ Answer the question concisely using only the information from the context."""
 
 def _parse_json_list(text: str) -> list[str]:
     """Parse a JSON array of strings from LLM response."""
-    text = text.strip()
-    try:
-        result = json.loads(text)
-        if isinstance(result, list):
-            return [str(item) for item in result if item]
-    except json.JSONDecodeError:
-        pass
-
-    match = re.search(r"\[.*?\]", text, re.DOTALL)
-    if match:
-        try:
-            result = json.loads(match.group())
-            if isinstance(result, list):
-                return [str(item) for item in result if item]
-        except (json.JSONDecodeError, ValueError):
-            pass
-
-    lines = []
-    for line in text.split("\n"):
-        line = line.strip().strip('"').strip("-").strip("*").strip()
-        if line and len(line) > 5:
-            lines.append(line)
-    return lines
+    return parse_json_list(text)

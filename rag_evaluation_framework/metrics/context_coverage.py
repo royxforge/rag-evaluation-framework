@@ -5,7 +5,7 @@ from __future__ import annotations
 from rag_evaluation_framework.adapters.base import LLMAdapter
 from rag_evaluation_framework.models import MetricScore
 from rag_evaluation_framework.prompts import CONTEXT_COVERAGE_PROMPT
-from rag_evaluation_framework.utils import clamp_score
+from rag_evaluation_framework.utils import clamp_score, parse_llm_score
 
 
 async def score_context_coverage(
@@ -82,20 +82,4 @@ async def score_context_coverage(
 
 def _parse_score(text: str) -> float | None:
     """Parse a float score from LLM response, or None if it cannot be parsed."""
-    text = text.strip()
-    try:
-        return float(text)
-    except ValueError:
-        pass
-
-    import re
-
-    match = re.search(r"(\d+\.?\d*)", text)
-    if match:
-        try:
-            val = float(match.group(1))
-            return clamp_score(val / 100.0 if val > 1.0 else val)
-        except ValueError:
-            pass
-
-    return None
+    return parse_llm_score(text)

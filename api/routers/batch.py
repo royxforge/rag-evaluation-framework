@@ -9,14 +9,22 @@ from __future__ import annotations
 import uuid
 from typing import Any
 
+import structlog
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.database import BatchJob, get_db
-from api.deps import get_api_key, require_rate_limit
+from api.deps import caller_can_access, get_api_key, get_owner_id, require_rate_limit
+from api.security import validate_outbound_url
 from api.tasks import celery_app
+from api.validation import (  # noqa: F401  (re-exported for compatibility)
+    MAX_BATCH_ITEMS,
+    validate_batch_items,
+    validate_llm_string,
+)
 
+logger = structlog.get_logger()
 router = APIRouter()
 
 
@@ -33,41 +41,55 @@ async def batch_evaluate(
         llm: str = "openai/gpt-4o"
         webhook_url: str | null
     """
-    items = body.get("items", [])
+    if not isinstance(body, dict):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Request body must be a JSON object",
+        )
+
+    raw_items = body.get("items", [])
     llm = body.get("llm", "openai/gpt-4o")
     webhook_url = body.get("webhook_url")
 
-    if not items:
+    try:
+        items = validate_batch_items(raw_items)
+        llm = validate_llm_string(llm)
+        if webhook_url is not None:
+            webhook_url = validate_outbound_url(webhook_url)
+    except ValueError as exc:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="'items' list is required",
-        )
+            detail=str(exc),
+        ) from None
 
-    if len(items) > 1000:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Maximum 1000 items per batch",
-        )
-
-    # Create job record
+    # Create job record. Only real API key UUIDs may be stored (FK); JWT and
+    # env-admin callers have no owning APIKey row.
     job_id = uuid.uuid4()
     job = BatchJob(
         id=job_id,
         status="queued",
         total_items=len(items),
         webhook_url=webhook_url,
-        api_key_id=uuid.UUID(api_key_data["id"])
-        if isinstance(api_key_data.get("id"), str)
-        else None,
+        api_key_id=get_owner_id(api_key_data),
     )
     db.add(job)
     await db.commit()
 
     # Submit to Celery
-    celery_app.send_task(
-        "api.tasks.run_batch_evaluation",
-        args=[str(job_id), items, llm, webhook_url],
-    )
+    try:
+        celery_app.send_task(
+            "api.tasks.run_batch_evaluation",
+            args=[str(job_id), items, llm, webhook_url],
+        )
+    except Exception:
+        logger.exception("Failed to enqueue batch job", job_id=str(job_id))
+        job.status = "failed"
+        job.error = "Failed to enqueue job"
+        await db.commit()
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Batch queue unavailable; job was not submitted",
+        ) from None
 
     estimated_seconds = len(items) * 3
     return {
@@ -95,7 +117,7 @@ async def get_job_status(
     result = await db.execute(select(BatchJob).where(BatchJob.id == uid))
     job = result.scalar_one_or_none()
 
-    if job is None:
+    if job is None or not caller_can_access(api_key_data, job.api_key_id):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Job not found",

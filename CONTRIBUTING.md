@@ -89,7 +89,7 @@ Organize imports in the following order:
 
 ```bash
 pytest tests/ -v
-pytest tests/conftest.py -v
+pytest tests/unit/test_security_regressions.py -v
 ```
 
 ### Benchmark Suite
@@ -99,6 +99,11 @@ python -m benchmarks.run_benchmarks
 ```
 
 Ensure no regressions in evaluation accuracy or latency.
+
+### Regression coverage
+
+Also run the security regression module when changing auth, request validation, reports, or uploads: `pytest tests/unit/test_security_regressions.py -v`.
+
 
 ## Pull Request Process
 

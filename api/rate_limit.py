@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import os
 import time
 
@@ -11,6 +12,7 @@ REDIS_URL = os.environ.get("REDIS_URL", "redis://localhost:6379/0")
 
 # In-memory fallback when Redis is unavailable
 _in_memory_rates: dict[str, list[float]] = {}
+_MAX_IN_MEMORY_KEYS = 10_000
 
 # Shared client. Creating (and abandoning) a connection per request leaked
 # sockets under load; the client is created once and re-created only if the
@@ -74,7 +76,12 @@ async def _check_redis_rate_limit(
     count = await r.zcard(key)
 
     if count >= max_requests:
-        retry_after = int(window_seconds - (now - window_start))
+        # Retry when the oldest request in the window expires, not the full window.
+        oldest = await r.zrange(key, 0, 0, withscores=True)
+        if oldest:
+            retry_after = max(1, int(math.ceil(oldest[0][1] + window_seconds - now)))
+        else:
+            retry_after = max(1, int(math.ceil(window_seconds)))
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
             detail=f"Rate limit exceeded. Retry after {retry_after} seconds.",
@@ -86,6 +93,18 @@ async def _check_redis_rate_limit(
     await r.expire(key, window_seconds)
 
 
+def _prune_memory_rates() -> None:
+    """Bound the in-memory fallback map to avoid unbounded growth."""
+    if len(_in_memory_rates) <= _MAX_IN_MEMORY_KEYS:
+        return
+    cutoff = time.time() - 3600
+    stale = [key for key, stamps in _in_memory_rates.items() if not stamps or stamps[-1] <= cutoff]
+    for key in stale:
+        _in_memory_rates.pop(key, None)
+    while len(_in_memory_rates) > _MAX_IN_MEMORY_KEYS:
+        _in_memory_rates.pop(next(iter(_in_memory_rates)), None)
+
+
 def _check_memory_rate_limit(
     api_key_id: str,
     max_requests: int,
@@ -95,18 +114,40 @@ def _check_memory_rate_limit(
     now = time.time()
     window_start = now - window_seconds
 
-    if api_key_id not in _in_memory_rates:
-        _in_memory_rates[api_key_id] = []
+    timestamps = _in_memory_rates.get(api_key_id)
+    if timestamps is None:
+        timestamps = []
+        _in_memory_rates[api_key_id] = timestamps
 
-    # Filter recent timestamps
-    _in_memory_rates[api_key_id] = [t for t in _in_memory_rates[api_key_id] if t > window_start]
+    # Filter recent timestamps (in place, preserving ascending order)
+    timestamps[:] = [t for t in timestamps if t > window_start]
 
-    if len(_in_memory_rates[api_key_id]) >= max_requests:
-        retry_after = int(window_seconds - (now - window_start))
+    if len(timestamps) >= max_requests:
+        oldest = timestamps[0] if timestamps else now
+        retry_after = max(1, int(math.ceil(oldest + window_seconds - now)))
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
             detail=f"Rate limit exceeded. Retry after {retry_after} seconds.",
             headers={"Retry-After": str(retry_after)},
         )
 
-    _in_memory_rates[api_key_id].append(now)
+    timestamps.append(now)
+    _prune_memory_rates()
+
+
+async def ping_redis() -> bool:
+    """Return True if the shared Redis client answers PING.
+
+    Uses the process-wide client (no per-call connection leak); resets the
+    client on failure so the next call reconnects.
+    """
+    global _redis_client
+    try:
+        import redis.exceptions  # noqa: F401
+
+        client = _get_redis()
+        await client.ping()
+        return True
+    except Exception:
+        _redis_client = None
+        return False
